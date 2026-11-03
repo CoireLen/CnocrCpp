@@ -35,7 +35,7 @@ const char* model_name_of(cnocr::USE_MODLE mode) {
     return nullptr;
 }
 
-std::vector<std::string> load_dict(const std::filesystem::path& path) {
+std::vector<std::string> load_dict(const std::filesystem::path& path, bool pp_style) {
     std::ifstream file(path, std::ios::binary);
     if (!file) {
         throw std::runtime_error("字符集文件不存在或无法读取");
@@ -57,6 +57,12 @@ std::vector<std::string> load_dict(const std::filesystem::path& path) {
             token.clear();
         }
         tokens.push_back(std::move(token));
+    }
+    // PaddleOCR 的 CTCLabelDecode：字符表前补 blank，末尾补空格（use_space_char=True），
+    // 因此字典文件保持与 Python cnocr 一致，不再手工加行。
+    if (pp_style) {
+        tokens.insert(tokens.begin(), std::string());
+        tokens.emplace_back(" ");
     }
     return tokens;
 }
@@ -134,7 +140,7 @@ cnocr::cnocr(USE_MODLE mode, cnocrmodle::USE_DEVICE device, bool use_detection,
 
     modle = std::make_unique<cnocrmodle::onnxmodle>(
         cnocr_models::ensure_model(*spec, auto_download), device);
-    ctc_data = load_dict(cnocr_models::dict_path(*spec));
+    ctc_data = load_dict(cnocr_models::dict_path(*spec), spec->blank_index == 0);
     if (ctc_data.empty()) {
         throw std::runtime_error("字符集为空");
     }

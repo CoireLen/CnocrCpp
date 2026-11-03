@@ -62,6 +62,7 @@ cmake -S . -B build -DONNXRUNTIME_ROOT=<onnxruntime解压目录> -DOpenCV_DIR=<O
 | `ch_ppocr_mobile_v2` | `ch_ppocr_mobile_v2.0_rec_infer.onnx` | `dict/ppocr_keys_v1.txt` | 3 通道，高 32 |
 
 - cnocr 自训练模型（前 5 个）blank 为最后一类，灰度输入 `x/255`；PaddleOCR 模型 blank 为第 0 类，彩色输入 `(x/255-0.5)/0.5`。
+- 字典均为 Python cnocr（2.2.4.2 / 2.3.3）的原文件；PaddleOCR 系字典加载时按 `CTCLabelDecode` 规则前补 blank、末补空格，原始 `N` 行对应 `N+2` 个输出类别。
 - 检测模型为 `modle/ch_PP-OCRv3_det_infer.onnx`（DBNet），`CnStd` 与开启检测的 `cnocr` 使用。
 - `ch_ppocrv3` 按 PaddleOCR 的标准输入高度 48，其余模型为 32；高度已作为模型属性内置，无需手动配置。
 
@@ -73,7 +74,7 @@ cmake -S . -B build -DONNXRUNTIME_ROOT=<onnxruntime解压目录> -DOpenCV_DIR=<O
 - 缓存目录：环境变量 `CNOCR_HOME`；未设置时 Windows 为 `%APPDATA%/cnocr`，Linux/macOS 为 `~/.cnocr`，模型保存在其下 `models/`。
 - 下载源：默认 `https://hf-mirror.com`（国内可用），失败后回退 `https://huggingface.co`。可用 `CNOCR_MODEL_ENDPOINT` 指定其它镜像（替换仓库地址前缀，便于自建代理或离线镜像），`HF_ENDPOINT` 同样会被识别。
 - 下载依赖系统里的 `curl` 或 `wget`。
-- 字典文件随项目放在 `dict/`，不参与下载；缺少字典会直接报错提示。
+- 字典文件随项目放在 `dict/`，取自 Python cnocr 包，不参与下载；缺少字典会直接报错提示。
 - `cnocr(mode, device, use_detection, auto_download)` 的 `auto_download=false`、`CnStd(device, false)` 可关闭自动下载，此时缺失模型会抛异常并给出应放置的路径。
 
 | 模型 | 仓库内压缩包 |
@@ -161,7 +162,7 @@ cnocr 2.3 通用中文模型实际输出（`UseAiForWinML zh-gru cnocr.png`，�
 - **检测**（`cnstd.cpp` + `db_postprocess.cpp`）：按 cnstd 的逻辑，把长边缩放到 768 且宽高取 32 的倍数，做 ImageNet 归一化后送入 DBNet；概率图 0.3 二值化、轮廓最小外接矩形、框内均值打分（阈值 0.3）、unclip 1.5 倍、还原坐标并按“从上到下、从左到右”排序；最后用透视变换裁剪，高宽比 ≥ 1.5 时旋转 90°。
 - **识别**（`cnocr.cpp`）：文本行高度与通道由模型决定（cnocr 自训练模型与 mobile 系为 32、灰度 `x/255`；PP-OCRv3 中文模型为 48、3 通道 `(x/255-0.5)/0.5`），宽度按比例且最小 8。
 - **CTC 解码**：按模型输出的有效长度解码，连续帧去重并跳过 blank；置信度取各时刻最大 softmax 概率的最小值。
-- **字典加载**：按 UTF-8 读取并兼容 CRLF，处理 `<space>` 与 `<unused*>` 占位符；PaddleOCR 系字典在文件里补上首行 blank 与末行空格，与模型类别数对齐。
+- **字典加载**：按 UTF-8 读取并兼容 CRLF，处理 `<space>` 与 `<unused*>` 占位符；PaddleOCR 系字典保持上游原样，加载时前补 blank、末补空格，与模型类别数对齐。
 - **模型下载**：与 cnocr 一致按“压缩包 → 解压 `ppocr/*.onnx` 或 `<模型>/*.onnx`”处理，只取压缩包中的第一个 `.onnx`，支持 ZIP64 之外的常见 deflate / store 两种压缩方式。
 
 ## 更新记录
@@ -170,7 +171,7 @@ cnocr 2.3 通用中文模型实际输出（`UseAiForWinML zh-gru cnocr.png`，�
 
 - 参考 Python cnocr 实现模型自动下载：新增 `model_registry`（模型表、缓存路径、`CNOCR_HOME`）与 `model_files`（curl/wget 下载、内置 zlib 解压 zip），按 `modle/` → 缓存 → 下载的顺序查找模型，`cnocr` / `CnStd` 构造函数新增 `auto_download` 参数。
 - 新增 6 种识别模型：`densenet_lite_136-gru`、`scene-densenet_lite_136-gru`、`doc-densenet_lite_136-gru`、`number-densenet_lite_136-fc`、`ch_PP-OCRv3`、`ch_ppocr_mobile_v2.0`；检测模型同样支持自动下载。
-- 按模型配置输入通道与高度（`ch_PP-OCRv3` 使用 48，其余 32），blank 索引改由模型表给出；新增 `label_cn_2.3.txt`、`label_number.txt`，重建 `ppocr_keys_v1.txt` 以对齐 PP 字典。
+- 按模型配置输入通道与高度（`ch_PP-OCRv3` 使用 48，其余 32），blank 索引改由模型表给出；新增 `label_cn_2.3.txt`、`label_number.txt`；全部字典改为 Python cnocr 2.2.4.2 / 2.3.3 的原始文件，PaddleOCR 系加载时自动补 blank 与空格，不再手工改写字典。
 - 示例程序新增 `list` 列出可选模型、`<模型> <图片>` 单模型识别、`det [图片]` 仅检测，并对异常统一输出错误信息；图片无法读取时抛出 `无法读取图片` 而不再静默返回空结果。
 - 文本接口改为 UTF-8 `std::string`：字典、识别结果不再经过 `wchar_t` 转换，移除原文本转换模块。
 - 模型与字典路径改用 `std::filesystem::path`，适配 onnxruntime 的 `ORTCHAR_T`（Windows 宽字符 / POSIX 窄字符）；新增 `image_io`，图片路径同样按 UTF-8 解释。

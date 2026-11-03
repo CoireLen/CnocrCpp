@@ -106,7 +106,7 @@ cnocr model(cnocr::USE_MODLE::cnocr136fc, cnocrmodle::USE_DEVICE::CPU);
 2. `find_recognizer(name)`：在 `all_recognizers()` 里找到 `ModelSpec`；找不到抛 `未注册的识别模型`。
 3. `ensure_model(spec, auto_download)`：定位 `.onnx` 文件（详见第 6 节）。
 4. `onnxmodle` 构造：创建 `Ort::Env`、`SessionOptions`（图优化 `ORT_ENABLE_ALL` + 可选 provider），加载模型，读取所有输入/输出名称与输入形状。
-5. `load_dict(dict_path)`：读取字典 → `vector<string>`（UTF-8），空字典抛错。
+5. `load_dict(dict_path, pp_style)`：读取字典 → `vector<string>`（UTF-8），空字典抛错；PaddleOCR 系（`blank_index == 0`）在加载时前补 blank、末补空格，与 Python `CTCLabelDecode` 一致。
 6. 从 `ModelSpec` 写入 `input_channels_`、`input_height_`、`blank_index_`。
 7. 若启用检测，构造 `CnStd(device, auto_download)`，同样先 `ensure_det_model` 再建会话。
 
@@ -268,7 +268,7 @@ struct rec_return {
 | 模型族 | 字典内容 | 输出类别数 C | blank 下标 |
 | --- | --- | --- | --- |
 | cnocr 自训练（`fc`/`gru`） | 纯字符，共 N 行 | N + 1 | `N`（最后一类） |
-| PaddleOCR（`*_PP-OCRv3`、mobile、en_number） | 第 0 行是 blank 占位，末行是空格 | N（= 字典行数） | `0` |
+| PaddleOCR（`*_PP-OCRv3`、mobile、en_number） | 上游原始字典 N 行，加载时前补 blank、末补空格 | N + 2 | `0` |
 
 `cnocr.cpp:140` 用 `spec->blank_index < 0 ? dict.size() : spec->blank_index` 统一这两种情况。
 
@@ -293,7 +293,7 @@ struct rec_return {
 | 函数 | 位置 | 输入 → 输出 | 关键点 |
 | --- | --- | --- | --- |
 | `model_name_of` | `cnocr.cpp:14` | 枚举 → 模型名 | 枚举与注册表之间的唯一映射 |
-| `load_dict` | `cnocr.cpp:38` | 字典文件 → `vector<string>` | 去 CRLF；`<space>`→`" "`；`<unused*>`→`""` |
+| `load_dict` | `cnocr.cpp:38` | 字典文件 → `vector<string>` | 去 CRLF；`<space>`→`" "`；`<unused*>`→`""`；PP 系前补 blank、末补空格 |
 | `prepare_line_image` | `cnocr.cpp:64` | 行图 → 行图 | 高固定 32/48，宽等比，最小 8 |
 | `decode_ctc` | `cnocr.cpp:85` | `rec_return` → `(text, conf)` | 逐帧 argmax、去重、跳 blank、置信度取最小 |
 | `cnocr::ocr(path)` | `cnocr.cpp:150` | 路径 → 结果 | 读图失败抛异常 |
@@ -369,18 +369,18 @@ CTC 后处理           跳过 blank(6673)、去重、查字典 → UTF-8 文本
 | `scene-densenet_lite_136-gru` | `scene_densenet_136_gru` | 1 | 32 | 最后一类 | 6683 | `label_cn_2.3.txt` |
 | `doc-densenet_lite_136-gru` | `doc_densenet_136_gru` | 1 | 32 | 最后一类 | 6683 | `label_cn_2.3.txt` |
 | `number-densenet_lite_136-fc` | `number_densenet_136_fc` | 1 | 32 | 最后一类 | 11 | `label_number.txt`（10） |
-| `en_number_mobile_v2.0` | `en_number` | 3 | 32 | 0 | 97 | `en_dict.txt`（97） |
-| `chinese_cht_PP-OCRv3` | `chinese_cht` | 3 | 32 | 0 | 8423 | `chinese_cht_dict.txt`（8423） |
-| `ch_PP-OCRv3` | `ch_ppocrv3` | 3 | **48** | 0 | 6625 | `ppocr_keys_v1.txt`（6625） |
-| `ch_ppocr_mobile_v2.0` | `ch_ppocr_mobile_v2` | 3 | 32 | 0 | 6625 | `ppocr_keys_v1.txt` |
+| `en_number_mobile_v2.0` | `en_number` | 3 | 32 | 0 | 97 | `en_dict.txt`（95） |
+| `chinese_cht_PP-OCRv3` | `chinese_cht` | 3 | 32 | 0 | 8423 | `chinese_cht_dict.txt`（8421） |
+| `ch_PP-OCRv3` | `ch_ppocrv3` | 3 | **48** | 0 | 6625 | `ppocr_keys_v1.txt`（6623） |
+| `ch_ppocr_mobile_v2.0` | `ch_ppocr_mobile_v2` | 3 | 32 | 0 | 6625 | `ppocr_keys_v1.txt`（6623） |
 | `ch_PP-OCRv3_det` | （检测） | 3 | — | — | 1 | — |
 
 规律：
 
 - **cnocr 自训练模型**：`输出类别数 = 字典行数 + 1`，blank 排最后；输入 2 个（图像 + `input_lengths`）。
-- **PaddleOCR 模型**：字典首行就是 blank，末行是空格，`输出类别数 = 字典行数`；输入 1 个。
+- **PaddleOCR 模型**：`dict/` 中是与 Python cnocr 完全一致的原始字典（N 行），加载时按 `CTCLabelDecode` 前补 blank、末补空格，`输出类别数 = N + 2`；输入 1 个。
 - `ch_PP-OCRv3` 必须用 **高 48**：模型按 48 高训练，用 32 会丢字、并英文单词。
-- `ppocr_keys_v1.txt` 是**重建过**的版本（blank 占位 + 6623 个字符 + 空格），以匹配模型的 6625 类。
+- 字典来源：`label_cn.txt` 取自 cnocr 2.2.4.2（对应 `cnocr136fc`），其余取自 cnocr 2.3.3；均为 LF 换行，不再手工添加 blank/空格行。例如 `ppocr_keys_v1.txt` 6623 行 + blank + 空格 = 6625 类。
 
 > 校验方法：用 onnxruntime 打印输出最后一维，应等于「输出类别」列；字典行数与 blank 规则见上。
 >
@@ -489,7 +489,7 @@ https://hf-mirror.com/breezedeus/cnstd-cnocr-models/resolve/main/models/cnocr/2.
    用 32 推理不会崩溃，但准确率明显下降，这是最容易踩的「静默错误」。
 
 5. **字典与类别数必须对齐**
-   字典行数决定 `dict[best]` 是否越界，也决定 blank 下标。换模型时必须同时换字典；`load_dict` 只做了 `<space>` / `<unused*>` 的占位处理，不校验总类数。
+   字典行数决定 `dict[best]` 是否越界，也决定 blank 下标。换模型时必须同时换字典；`load_dict` 对 PP 系自动补 blank 与末尾空格，并处理 `<space>` / `<unused*>`，但不校验总类数。
 
 6. **坐标还原用概率图尺寸**
    `x / prob.width * src.width`，而不是 `x / target.width * src.width`。模型若带下采样，两者不同。
